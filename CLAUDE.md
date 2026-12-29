@@ -1,13 +1,15 @@
 # CLAUDE.md
 
+@AGENTS.md
+
 ## Build & Test
 
 ```bash
-swift build
-swift test
+local/build.sh test
+local/install.sh
 ```
 
-No external dependencies besides `sqlcipher` (Homebrew). The `CSQLCipher` system library target wraps it via pkg-config.
+Plain `swift build` finds sqlcipher only if pkg-config is installed; `local/build.sh` passes the paths itself.
 
 ## Project Structure
 
@@ -66,7 +68,6 @@ No external dependencies besides `sqlcipher` (Homebrew). The `CSQLCipher` system
 - **Self-chat** (type 5): Only 1 member, label as "Self-chat (Notes)"
 - **`NTChatRoom.chatName`**: Usually empty — only set for custom-named group chats
 - **`kakaocli chats --limit N`**: Default limit is 50. Use `--limit 999999` to get all chats.
-- **Local DB message cache**: Only ~1-4 messages per chat are cached locally. Full history lives on KakaoTalk's servers.
 
 ### Query Command
 - `kakaocli query "SELECT ..."` — runs raw read-only SQL against the decrypted DB, returns JSON array of arrays.
@@ -82,5 +83,4 @@ No external dependencies besides `sqlcipher` (Homebrew). The `CSQLCipher` system
 ## Safety Rules
 
 - **NEVER send test messages to other people's chats.** Use `--me` flag for self-chat only.
-- Always close existing chat windows before opening a new one (prevents sending to wrong window).
 - The `inspect --open-chat` command double-clicks a chat row - treat it as a UI action that could trigger side effects.

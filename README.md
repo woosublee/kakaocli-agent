@@ -1,332 +1,213 @@
 # kakaocli
 
-**CLI tool for KakaoTalk on macOS — read chats, search messages, send texts, and integrate with AI agents.**
+맥용 카카오톡의 대화를 읽고, 검색하고, 확인된 방에만 메시지를 보내는 CLI.
+Claude Code 같은 AI 에이전트에게 "카톡 새 얘기 정리해 줘", "이 방에 이렇게 답장해 줘"를 맡길 수 있다.
 
-**macOS용 카카오톡 CLI 도구 — 채팅 읽기, 메시지 검색, 텍스트 전송, AI 에이전트 연동.**
+> A fork of [silver-flight-group/kakaocli](https://github.com/silver-flight-group/kakaocli) (MIT) for KakaoTalk on macOS.
+> It adds verified background sending, scheduling, daily messages, link relays and a Claude Code skill. Documentation is in Korean.
 
-<p align="center">
-  <img src="assets/demo.svg" alt="kakaocli demo" width="820">
-</p>
+## 원본에서 달라진 점
 
-> [!NOTE]
-> This tool reads KakaoTalk's local database and automates the UI via macOS Accessibility APIs. It does not reverse-engineer the KakaoTalk protocol or call any Kakao APIs. See [Disclaimer](#disclaimer) for details.
+- **읽기:** 오픈채팅 발신자와 방 이름, 메시지 종류, 답장 원문, 파일명을 보여 준다. 삭제된 메시지는 내용을 숨긴다. 이름이 겹치는 방은 후보 ID를 보여 주고 멈춘다. 여러 낱말과 기간으로 검색한다.
+- **보내기:** 카카오톡을 앞으로 띄우거나 키보드, 마우스를 움직이지 않는다. 방을 확인한 뒤 보내고, 보냈는지 DB로 확인한다.
+- **예약과 자동 전송:** 한 번 예약, 매일 고정 문구, 다른 방의 링크 목록 옮기기.
+- **Claude Code 스킬:** 새 대화 모아 읽기, 월별 로그, 받은 파일 저장, 확인받고 보내기.
+- **안전장치:** 평소 쓰는 명령은 나와의 채팅으로만 보낼 수 있다.
 
----
+## 설치
 
-**[English](#overview)** | **[한국어](#개요)**
-
----
-
-## Overview
-
-kakaocli lets AI agents (Claude Code, Cursor, custom bots) check and send your KakaoTalk messages — something Kakao's official APIs simply can't do.
-
-- **AI Agent Integration** — JSON output for every command, MCP skill definition, webhook delivery, auto-login
-- **Read** — list chats, view messages, full-text search, raw SQL queries
-- **Send** — send messages to any chat via UI automation
-- **Sync** — real-time NDJSON message stream with webhook support
-- **Harvest** — bulk-capture chat names and load older message history
-
-### Why?
-
-Kakao's official APIs cannot read chat history, export conversations, or send free-form messages. If you want an AI agent to check your messages, summarize conversations, or reply on your behalf — there's no official way to do it. kakaocli fills that gap by reading the local database and automating the native macOS client.
-
-## 개요
-
-kakaocli는 AI 에이전트(Claude Code, Cursor, 커스텀 봇)가 카카오톡 메시지를 확인하고 보낼 수 있게 해줍니다 — 카카오 공식 API로는 불가능한 기능입니다.
-
-- **AI 에이전트 연동** — 모든 명령의 JSON 출력, MCP 스킬 정의, 웹훅 전달, 자동 로그인
-- **읽기** — 채팅 목록, 메시지 조회, 전체 텍스트 검색, SQL 쿼리
-- **전송** — UI 자동화를 통한 메시지 전송
-- **동기화** — 실시간 NDJSON 메시지 스트림 및 웹훅 지원
-- **수집** — 채팅방 이름 일괄 수집 및 이전 메시지 로드
-
-### 왜 필요한가요?
-
-카카오 공식 API로는 채팅 기록을 읽거나, 대화를 내보내거나, 자유로운 메시지를 보낼 수 없습니다. AI 에이전트가 메시지를 확인하거나, 대화를 요약하거나, 대신 답장하게 하고 싶어도 공식적인 방법이 없습니다. kakaocli는 로컬 데이터베이스를 읽고 네이티브 macOS 클라이언트를 자동화하여 이 부분을 해결합니다.
-
-## Getting Started / 시작하기
-
-### 1. Install / 설치
-
-**Option A: Homebrew (recommended)**
+macOS 14 이상, 맥용 카카오톡(로그인된 상태), Xcode 명령줄 도구, Homebrew가 필요하다.
 
 ```bash
-brew install silver-flight-group/tap/kakaocli
-```
-
-This installs sqlcipher automatically and builds from source (~20 seconds).
-
-**Option B: Build from source**
-
-```bash
+xcode-select --install          # 이미 있으면 생략
 brew install sqlcipher
-git clone https://github.com/silver-flight-group/kakaocli.git
-cd kakaocli
-swift build -c release
-# Binary is at .build/release/kakaocli
-# Either add to PATH or run directly:
-.build/release/kakaocli status
-# Or use swift run:
-swift run kakaocli status
+git clone https://github.com/woosublee/kakaocli-agent.git
+cd kakaocli-agent
+local/build.sh test             # 테스트
+local/install.sh                # 빌드, 서명, 설치, 예약 작업 등록(반복 실행 가능)
 ```
 
-### 2. Grant permissions / 권한 부여
+| 위치 | 내용 |
+|---|---|
+| `~/.local/bin/kakaocli` | 평소 쓰는 명령. 다른 사람에게 보내기 같은 위험한 기능을 막음 |
+| `~/.local/opt/kakaocli/bin/kakaocli` | 실제 실행 파일. 확인을 마친 메시지를 다른 방에 보낼 때만 직접 씀 |
+| `~/.kakaocli` | 예약 목록, 설정(`daily.json`, `relay.json`, `rooms.json`), 로그 |
+| launchd `local.kakaocli.schedule` | 30초마다 예약을 확인해 보냄 |
+| launchd `local.kakaocli.daily` | 0시에 고정 문구를 대기열에 넣음. 설정이 없으면 아무 일도 하지 않음 |
 
-Your terminal app needs two permissions in **System Settings > Privacy & Security**:
+`~/.local/bin`이 PATH에 없으면 추가한다.
 
-터미널 앱에 다음 두 가지 권한이 필요합니다 (**시스템 설정 > 개인정보 보호 및 보안**):
+### macOS 권한
 
-- **Full Disk Access** (전체 디스크 접근) — to read KakaoTalk's encrypted database
-- **Accessibility** (접근성) — for UI automation (sending messages, harvest)
+시스템 설정 > 개인정보 보호 및 보안에서 켠다.
 
-> [!NOTE]
-> Full Disk Access is required for all commands. Accessibility is only needed for `send`, `harvest`, and `inspect`.
+- **전체 디스크 접근 권한:** 대화 DB 읽기에 필요하다.
+- **손쉬운 사용:** 보내기에 필요하다.
 
-### 3. Verify it works / 동작 확인
+터미널에서 직접 실행할 때는 **터미널 앱**에, 예약과 자동 전송에는 **`~/.local/opt/kakaocli/bin/kakaocli`**에 두 권한을 각각 켠다.
+창에서 `Cmd+Shift+G`를 누르면 숨은 폴더의 경로를 입력할 수 있다. 자동화 허용을 물으면 카카오톡만 고르고 "항상 허용"으로 둔다.
+
+같은 인증서로 서명해 다시 설치하면 권한이 유지된다. 개발자 인증서가 없으면 임시 서명되므로, 다시 설치한 뒤 권한을 새로 켜야 할 수 있다.
+
+### 확인
 
 ```bash
-# Check KakaoTalk installation and permissions
-kakaocli status
-
-# Verify database decryption
-kakaocli auth
-
-# List your most recent chats
 kakaocli chats --limit 10
+kakaocli send --me "테스트"
 ```
 
-If `auth` succeeds, you're all set. All read commands work immediately — no KakaoTalk login or window required.
-
-`auth`가 성공하면 준비 완료입니다. 모든 읽기 명령은 카카오톡 창 없이도 바로 작동합니다.
-
-### 4. Try it out / 사용해보기
+### 제거
 
 ```bash
-# Search across all your messages
-kakaocli search "점심"
-
-# Read recent messages from a chat (substring match on name)
-kakaocli messages --chat "지수" --since 7d
-
-# Send a message (opens KakaoTalk UI automatically)
-kakaocli send "지수" "안녕!"
-
-# Send to self-chat (나와의 채팅) — safe for testing
-kakaocli send --me _ "test message"
-
-# Stream new messages as JSON
-kakaocli sync --follow
-
-# Run a custom SQL query against the database
-kakaocli query "SELECT COUNT(*) FROM NTChatMessage"
+~/.local/opt/kakaocli/uninstall.sh         # 미리보기
+~/.local/opt/kakaocli/uninstall.sh --yes   # 제거. ~/.kakaocli의 설정은 남김
 ```
 
-> [!TIP]
-> Use `--me` to send to your self-chat (나와의 채팅) when testing. This is the safest way to verify send functionality.
+## 읽기
 
-## Commands
-
-### Read / 읽기
-
-| Command | Description |
-|---------|-------------|
-| `kakaocli status` | Check KakaoTalk installation and permissions |
-| `kakaocli auth` | Verify database decryption |
-| `kakaocli chats` | List chats sorted by last activity |
-| `kakaocli messages --chat "name"` | Show messages from a chat (substring match) |
-| `kakaocli search "keyword"` | Full-text search across all messages |
-| `kakaocli schema` | Dump raw database schema |
-| `kakaocli query "SQL"` | Run read-only SQL against the decrypted database |
-
-All read commands support `--json` for structured output.
-
-모든 읽기 명령은 `--json` 옵션으로 구조화된 출력을 지원합니다.
-
-### Send / 전송
+방을 열지 않으므로 읽음 처리되지 않는다. 화면이 잠겨 있어도 된다. 모두 `--json`을 붙일 수 있다.
 
 ```bash
-kakaocli send "chat name" "message"    # Send to a chat
-kakaocli send --me _ "message"         # Send to self-chat (나와의 채팅)
-kakaocli send --dry-run "name" "msg"   # Preview without sending
+kakaocli chats                                          # 방 목록과 ID
+kakaocli messages --chat "방 이름" --since 24h          # 이름이 여러 방과 겹치면 후보 ID를 보여 주고 멈춤
+kakaocli messages --chat-id 123 --since "2026-12-18 09:00"
+kakaocli messages --chat-id 123 --before 456            # 456번 메시지보다 앞의 대화
+kakaocli search 견적 계약 --since 7d --exclude-channels  # 하나라도 들어 있으면 나옴. 채널(광고) 제외
 ```
 
-### Sync / 동기화
+## 보내기
 
 ```bash
-kakaocli sync --follow                              # NDJSON stream of new messages
-kakaocli sync --follow --interval 1                  # Poll every 1 second
-kakaocli sync --follow --webhook http://localhost:8080/kakao  # POST to webhook
+kakaocli send --me "문구"                                # 나와의 채팅
+kakaocli send --chat-id 123 --dry-run "문구"             # 방을 찾을 수 있는지만 확인
+~/.local/opt/kakaocli/bin/kakaocli send --chat-id 123 "문구"   # 다른 방. 방과 문구를 확인한 뒤에만
 ```
 
-See [AGENTS.md](AGENTS.md) for AI agent integration instructions.
+- 화면의 방 이름이 DB에서 한 방에만 해당하고, 연 창에 그 방의 최근 메시지가 보여야 보낸다. 같은 이름의 방은 마지막 메시지로 구분한다.
+- 채팅창은 잠깐 열렸다 닫힌다. 이때 그 방의 메시지가 읽음 처리될 수 있다.
+- 쓰다 만 글이 있으면 건드리지 않고 멈춘다.
+- 확인되지 않으면 종료 코드 2로 끝나고 다시 보내지 않는다. 카카오톡에서 직접 확인한다.
+- **화면이 잠겨 있으면 보낼 수 없다.** macOS가 잠긴 동안 카카오톡 창을 감춘다.
 
-### Harvest / 수집
+## 예약
 
 ```bash
-kakaocli harvest                   # Capture display names for all chats
-kakaocli harvest --scroll          # Also load older message history
-kakaocli harvest --scroll --top 20 # Process top 20 most recent chats
-kakaocli harvest --dry-run         # Preview without changes
+kakaocli schedule add --me --at "2026-12-20 09:00" "문구"   # 18:30(오늘), +30m도 가능
+~/.local/opt/kakaocli/bin/kakaocli schedule add --chat-id 123 --at 18:30 "문구"   # 다른 방
+kakaocli schedule list
+kakaocli schedule cancel 3
 ```
 
-The harvest command iterates through your chat list to:
-1. Capture **display names** from the UI (many group chats show `(unknown)` in the database)
-2. With `--scroll`: open each chat, scroll to top, click "View Previous Chats" to load older messages
-3. Auto-dismiss **Talk Drive Plus paywall** popups
-4. Save metadata to `~/.kakaocli/metadata.json`
+예약한 시각에서 2분이 지나면 보내지 않고 알림을 띄운다. 맥이 켜져 있고 화면 잠금이 풀려 있어야 한다.
 
-Chats with unread messages are skipped to avoid marking them as read.
-
-### Login / 로그인
+## 매일 같은 문구 보내기
 
 ```bash
-kakaocli login                                       # Store credentials (interactive)
-kakaocli login --email user@example.com --password pw # Non-interactive
-kakaocli login --status                               # Check status
-kakaocli login --clear                                # Remove credentials
+cp examples/daily.json ~/.kakaocli/daily.json   # 방 ID, 이름, 문구를 고친다
+kakao-daily --list                # 오늘 나갈 문구
+kakao-daily --list 2027-01-01     # 그날 나갈 문구
+kakao-daily --test                # 나와의 채팅으로만 보내 확인
 ```
 
-When you run `send`, `sync`, or any command that needs KakaoTalk, the tool automatically launches the app, detects the login screen, fills credentials, and waits for login to complete.
+| 항목 | 뜻 |
+|---|---|
+| `until` | 이 시각까지 못 보내면 그날은 보내지 않음 |
+| `rooms` | 보낼 방의 `id`와 `name`. `kakaocli chats`에서 확인 |
+| `text` | 문구. 줄바꿈은 `\n` |
+| `days` | 보내는 요일(0=일 … 6=토). 없으면 매일 |
+| `last` | 보내는 마지막 날. 없으면 계속 |
 
-## AI Integration / AI 연동
+- 설정만 고치면 다음 0시부터 적용된다. 다시 설치하지 않아도 된다.
+- 첫 줄이 같은 메시지를 그날 그 방에 이미 보냈으면 건너뛴다. 그래서 같은 방의 문구는 첫 줄이 서로 달라야 한다.
+- 0시가 아닌 시각에 보내려면 `local/local.kakaocli.daily.plist`의 `Hour`, `Minute`와 설정의 `until`을 함께 바꾸고 `local/install.sh`를 다시 실행한다.
 
-kakaocli is designed to work with AI coding assistants and agents. Every read command outputs structured JSON, and the tool handles KakaoTalk's full lifecycle automatically (launch, login, window management).
+## 다른 방의 링크 목록 옮기기
 
-### Claude Code
-
-Add kakaocli as a skill in your project's `CLAUDE.md`:
-
-```markdown
-## KakaoTalk Integration
-
-Use `kakaocli` to read and send KakaoTalk messages:
-- `kakaocli chats --json` — list all chats
-- `kakaocli messages --chat "name" --json` — read messages
-- `kakaocli search "keyword" --json` — search messages
-- `kakaocli send "name" "message"` — send a message
-- `kakaocli send --me _ "message"` — send to self-chat (safe for testing)
-```
-
-Or copy the skill file directly:
+정한 사람이 매일 한 방에 올리는 링크 목록을 다른 방에 그대로 보낸다. 올린 사람과 두 방에 양해를 구하고 쓴다.
 
 ```bash
-# Copy the skill definition to your project
-cp skills/kakaocli/SKILL.md /path/to/your/project/.claude/skills/
+kakaocli messages --chat-id 123 --since 24h --json   # sender_id가 올린 사람의 ID
+cp examples/relay.json ~/.kakaocli/relay.json        # 고친 뒤 저장하면 바로 적용
 ```
 
-Claude Code can then read your KakaoTalk messages, search conversations, and send messages on your behalf.
+| 항목 | 뜻 |
+|---|---|
+| `name` | 규칙 이름. 규칙마다 하루 한 번만 옮김 |
+| `fromChat`, `sender` | 글이 올라오는 방 ID, 올리는 사람 ID |
+| `toChat`, `toName` | 보낼 방 ID와 이름 |
+| `linkPrefix` | 모든 링크의 앞부분. 그 뒤에는 영문과 숫자만 허용 |
+| `linkCount` | 링크 개수. 정확히 맞아야 함 |
+| `from`, `until` | 확인하는 시간대 |
 
-### Cursor / Windsurf / Other AI Editors
+번호와 정해진 주소의 링크로만 이루어진 글만 옮긴다. 모양이 다르면 알림만 띄우고, 글이 없으면 아무 일도 하지 않는다.
 
-Add to your project rules or `.cursorrules`:
+## 내 스크립트에서 보내기
 
-```
-You have access to kakaocli for KakaoTalk messaging.
-Run `kakaocli chats --json` to list chats.
-Run `kakaocli messages --chat "name" --since 1d --json` to read messages.
-Run `kakaocli send "name" "message"` to send messages.
-Always use --me flag when testing: `kakaocli send --me _ "test"`.
-Always ask for confirmation before sending messages to other people.
-```
-
-### Webhooks & Real-time Agents
-
-For agents that need to react to incoming messages in real-time:
+크롤러나 정기 작업의 결과를 보낼 때는 대기열에 넣는다. 이 명령은 macOS 권한이 필요 없고, 실제 확인과 전송은 예약 작업이 한다.
 
 ```bash
-# Stream new messages as NDJSON (pipe to your agent)
-kakaocli sync --follow | your-agent-processor
-
-# Or POST to a webhook endpoint
-kakaocli sync --follow --webhook http://localhost:8080/kakao
+~/.local/opt/kakaocli/bin/kakaocli schedule queue \
+  --chat-id 123 --name "방 이름" --until 00:30 \
+  --once-per-day "오늘의 링크" -- "오늘의 링크
+https://example.com/today"
 ```
 
-Each new message is delivered as a JSON object:
+- `--until`까지 못 보내면 보내지 않는다. 카카오톡을 쓰는 중이거나 화면이 잠겨 있으면 그때까지 기다린다.
+- `--once-per-day`에 적은 말로 시작하는 메시지를 오늘 그 방에 이미 보냈으면 건너뛴다. 직접 보낸 것도 포함한다.
+- `--rehearse`를 붙이면 방 확인까지만 하고 보내지 않는다.
 
-```json
-{"chatId": 123, "logId": 456, "author": "김지수", "message": "안녕!", "sentAt": "2026-02-20T09:15:00Z"}
+## Claude Code에서 쓰기
+
+```bash
+mkdir -p ~/.claude/skills
+ln -s "$PWD/skills/kakaocli" ~/.claude/skills/kakaocli
+cp examples/rooms.json ~/.kakaocli/rooms.json       # 자주 볼 방을 적는다
 ```
 
-### OpenClaw
+그다음 Claude Code에 말하면 된다.
 
-A kakaocli [skill definition](skills/kakaocli/SKILL.md) is included for use with [OpenClaw](https://github.com/nichochar/open-claw) or similar skill registries.
+| 이렇게 말하면 | 하는 일 |
+|---|---|
+| "카톡 새 얘기 정리해 줘" | `rooms.json`의 방에서 지난번 이후 대화를 모두 읽고, 할 일부터 요약하고 로그에 기록 |
+| "프로젝트 방에서 견적 얘기 찾아 줘" | 방과 기간을 좁혀 검색 |
+| "홍길동한테 내일 2시 괜찮다고 답장해 줘" | 앞뒤 대화를 읽고 문구를 만들어 방 이름과 함께 보여 준 뒤, 확인하면 한 번만 전송 |
+| "내일 아침 9시에 이 방에 보내 줘" | 확인받고 예약 |
+| "방금 올라온 PDF 받아 줘" | 방을 열지 않고 내려받아 원본과 크기, 해시를 대조 |
 
-See [AGENTS.md](AGENTS.md) for detailed integration instructions including credential setup, lifecycle management, and error handling.
+`rooms.json` 항목:
 
-## How It Works / 동작 원리
+| 항목 | 뜻 |
+|---|---|
+| `rooms` | 새 대화를 모아 볼 방의 ID와 표시할 이름 |
+| `people_pattern` | 연락처를 `홍 길동 과장님`처럼 일정한 형태로 저장했다면, 그 형태의 정규식. 맞는 1:1 방과 단체방이 자동으로 포함됨. 필요 없으면 지움 |
+| `log_dir` | 월별 로그를 둘 폴더. 옵시디언 vault 안의 폴더도 된다. 로그의 `synced_until`이 다음에 읽을 시작점이 됨 |
 
-kakaocli reads KakaoTalk's local SQLCipher-encrypted database in **read-only mode** — it never modifies the database. For sending messages and UI interactions, it uses macOS Accessibility APIs (AXUIElement) to automate the native KakaoTalk client.
+스크립트만 따로 쓸 수도 있다.
 
-kakaocli는 카카오톡의 로컬 SQLCipher 암호화 데이터베이스를 **읽기 전용 모드**로 읽습니다 — 데이터베이스를 절대 수정하지 않습니다. 메시지 전송 및 UI 상호작용에는 macOS 접근성 API(AXUIElement)를 사용하여 네이티브 카카오톡 클라이언트를 자동화합니다.
+```bash
+python3 skills/kakaocli/kakao_new.py rooms
+python3 skills/kakaocli/kakao_new.py new --since 2026-12-01
+python3 skills/kakaocli/kakao_getfile.py 123 "자료.pdf" ~/Downloads
+```
 
-## Known Limitations / 알려진 제한 사항
+읽은 대화는 사용하는 AI 서비스로 전송된다. 필요한 방과 기간만 읽고, 회사 대화라면 회사의 AI 도구 사용 기준을 먼저 확인한다.
+다른 에이전트는 [AGENTS.md](AGENTS.md)를 따르면 된다.
 
-> [!WARNING]
-> **macOS only.** This tool works exclusively with KakaoTalk for Mac. It does not support Windows, mobile, or web versions.
+## 알려진 한계
 
-- **Incomplete message history.** KakaoTalk Mac only syncs messages from the server when you open a chat. If you haven't opened a chat on your Mac in a while (or ever), older messages won't be in the local database. Use `kakaocli harvest --scroll` to trigger loading older history, but this is limited by KakaoTalk's own sync behavior and the Talk Drive Plus paywall.
-- **Group chat names may show as `(unknown)`.** The database doesn't always store display names for group chats. Run `kakaocli harvest` to capture names from the UI.
-- **Sending requires KakaoTalk to be running.** Read commands work without the app open, but `send`, `sync`, and `harvest` need the KakaoTalk window. kakaocli launches and logs in automatically if credentials are stored.
-- **One Mac at a time.** KakaoTalk only allows one Mac logged in per account.
-- **Media and non-text messages.** Currently only text messages are fully supported. Photos, videos, stickers, and other media types are visible in the database but not rendered.
+- 카카오톡 26.8.0, macOS 27.4, Apple Silicon에서 확인했다. 카카오톡 26.10에서 사용자 ID 위치가 바뀌어 DB를 못 읽는다는 보고가 있다([openkakao-cli #93](https://github.com/JungHoonGhae/openkakao-cli/issues/93)). 업데이트 전에 확인한다.
+- 이 맥의 카카오톡이 로그인돼 있어야 새 메시지를 받고 보낼 수 있다.
+- 글자만 보낼 수 있다. 사진과 파일은 보내지 못한다.
+- `status`는 1분 넘게 걸릴 수 있다.
+- `login`, `harvest`, `inspect`, `sync`는 원본 기능이다. 이 포크에서 검토하거나 고치지 않아 평소 쓰는 명령에서는 막아 둔다.
 
-> [!WARNING]
-> **macOS 전용.** 이 도구는 카카오톡 Mac 버전에서만 작동합니다.
+## 주의
 
-- **불완전한 메시지 기록.** 카카오톡 Mac은 채팅을 열어야 서버에서 메시지를 동기화합니다. Mac에서 오래 열지 않은 채팅은 이전 메시지가 로컬 데이터베이스에 없을 수 있습니다. `kakaocli harvest --scroll`로 이전 메시지 로드를 시도할 수 있지만, 카카오톡 자체 동기화 및 톡드라이브 플러스 페이월에 의해 제한됩니다.
-- **그룹 채팅 이름이 `(unknown)`으로 표시될 수 있습니다.** `kakaocli harvest`를 실행하여 UI에서 이름을 수집하세요.
-- **전송 시 카카오톡 실행 필요.** 읽기 명령은 앱 없이 작동하지만, `send`, `sync`, `harvest`는 카카오톡 창이 필요합니다.
-- **계정당 Mac 1대.** 카카오톡은 계정당 하나의 Mac만 로그인을 허용합니다.
-- **미디어 및 비텍스트 메시지.** 현재 텍스트 메시지만 완전히 지원됩니다.
+카카오와 관련 없는 비공식 도구이며, "카카오톡"은 카카오의 상표다. 내 컴퓨터에 저장된 내 대화를 읽기 전용으로 읽고 맥용 카카오톡 화면을 자동화할 뿐, 카카오 서버의 API를 호출하거나 앱을 고치지 않는다(받은 파일 저장은 첨부 주소에서 내려받는다).
+자동 전송을 과하게 쓰면 계정이 제한될 수 있다. 광고나 대량 발송에 쓰지 않는다. 사용에 따른 책임은 사용자에게 있다.
 
-## Disclaimer
+## 만든 사람과 라이선스
 
-> **This project is not affiliated with, endorsed by, or associated with Kakao Corp. in any way.**
->
-> "KakaoTalk" and "카카오톡" are trademarks of Kakao Corp. This tool is an independent, unofficial project.
->
-> **What this tool does:**
-> - Reads the KakaoTalk local database on your own machine (read-only, never modifies it)
-> - Automates the native KakaoTalk Mac client via standard macOS Accessibility APIs
->
-> **What this tool does NOT do:**
-> - Does not reverse-engineer or reimplement the KakaoTalk protocol (LOCO)
-> - Does not call any Kakao APIs or servers
-> - Does not decompile or modify the KakaoTalk application
-> - Does not bypass any authentication or security mechanisms
->
-> This tool accesses only your own data stored locally on your own computer. Use responsibly and at your own risk. The authors are not responsible for any consequences of using this software, including but not limited to account restrictions by Kakao.
-
-## 면책 조항
-
-> **이 프로젝트는 카카오와 제휴, 보증, 또는 관련이 없습니다.**
->
-> "KakaoTalk" 및 "카카오톡"은 카카오의 상표입니다. 이 도구는 독립적인 비공식 프로젝트입니다.
->
-> **이 도구가 하는 것:**
-> - 사용자의 컴퓨터에 있는 카카오톡 로컬 데이터베이스를 읽기 전용으로 읽습니다
-> - 표준 macOS 접근성 API를 통해 카카오톡 Mac 클라이언트를 자동화합니다
->
-> **이 도구가 하지 않는 것:**
-> - 카카오톡 프로토콜(LOCO)을 역분석하거나 재구현하지 않습니다
-> - 카카오 API나 서버를 호출하지 않습니다
-> - 카카오톡 애플리케이션을 디컴파일하거나 수정하지 않습니다
->
-> 이 도구는 사용자 본인의 컴퓨터에 저장된 본인의 데이터에만 접근합니다. 책임감 있게 사용하시기 바랍니다. 카카오의 계정 제한 등 이 소프트웨어 사용으로 인한 결과에 대해 저자는 책임지지 않습니다.
-
-## Credits / 크레딧
-
-Developed by **[Brian ByungHyun Shin](https://github.com/brianshin22)** at **[Silver Flight Group](https://github.com/silver-flight-group)**.
-
-Database decryption approach based on research by [blluv](https://gist.github.com/blluv/8418e3ef4f4aa86004657ea524f2de14).
-
-Inspired by [wacli](https://github.com/steipete/wacli) by Peter Steinberger — a similar CLI tool for WhatsApp on Mac.
-
-Built with [Claude Code](https://claude.ai/code).
-
-## License
-
-MIT License. Copyright (c) 2026 Silver Flight Group, LLC. See [LICENSE](LICENSE) for details.
-
-## [Changelog](CHANGELOG.md)
+[MIT](LICENSE). 원본은 Silver Flight Group의 [Brian ByungHyun Shin](https://github.com/brianshin22)이 만들었고, DB 복호화 방식은 [blluv의 연구](https://gist.github.com/blluv/8418e3ef4f4aa86004657ea524f2de14)에 바탕을 둔다.
+백그라운드 보내기 방식은 [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli)를 참고했다. 고지는 [NOTICE](NOTICE)에 있다.
+이 포크의 수정은 [Claude Code](https://claude.com/claude-code)와 함께 만들었다. 변경 이력은 [CHANGELOG.md](CHANGELOG.md).

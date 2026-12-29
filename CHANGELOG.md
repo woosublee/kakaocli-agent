@@ -1,5 +1,11 @@
 # Changelog
 
+### v0.7.0 - woosublee 포크 (2026-12)
+- 읽기: 오픈채팅 발신자, 방 이름, 방과 메시지 종류, 삭제 메시지 숨김, 여러 키워드와 기간 검색
+- 보내기: 방을 확인한 뒤 백그라운드로 보내고 DB로 확인. 받는 방은 `--chat-id`, `--chat`, `--me`로 지정(원본의 `send "이름" "문구"` 형식은 바뀜)
+- 예약: `schedule` 명령과 launchd 작업, 매일 고정 문구(`kakao-daily`), 링크 목록 옮기기
+- 설치, 제거 스크립트(`local/`), 새로 쓴 Claude Code 스킬
+
 ### v0.5.0 - Chat Harvest (Phase 4)
 - `harvest` command: bulk-capture chat display names and load message history
 - Vision framework OCR to locate "View Previous Chats" button
