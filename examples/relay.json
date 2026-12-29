@@ -1,0 +1,13 @@
+[
+  {
+    "name": "오늘의 링크",
+    "fromChat": 100000000000001,
+    "sender": 200000000000001,
+    "toChat": 100000000000002,
+    "toName": "받는 방",
+    "linkPrefix": "https://example.com/k/",
+    "linkCount": 10,
+    "from": "00:00",
+    "until": "00:30"
+  }
+]

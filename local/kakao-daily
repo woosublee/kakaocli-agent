@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""~/.kakaocli/daily.json의 고정 문구를 kakaocli 대기열에 넣는다. 실제 전송은 예약 작업이 한다.
+
+  kakao-daily                    오늘 나갈 문구를 대기열에 넣음(launchd가 0시에 실행)
+  kakao-daily --list             오늘 나갈 문구만 표시
+  kakao-daily --list 2027-01-01  그날 나갈 문구만 표시
+  kakao-daily --test             오늘 나갈 문구를 나와의 채팅으로만 보냄
+"""
+import argparse, json, os, re, subprocess, sys, time
+from datetime import date, datetime
+
+CLI = os.path.expanduser("~/.local/opt/kakaocli/bin/kakaocli")
+CONFIG = os.path.expanduser("~/.kakaocli/daily.json")
+
+
+def notify(body):
+    print(f"보내지 않음: {body}")
+    subprocess.run(["/usr/bin/osascript", "-e", "on run argv", "-e",
+                    'display notification (item 1 of argv) with title "카톡 자동 전송을 하지 않았습니다"',
+                    "-e", "end run", body], check=False)
+
+
+def first_line(message):
+    return message["text"].split("\n")[0]
+
+
+def active(config, day):
+    """그날 나갈 문구. last는 보내는 마지막 날, days는 요일(0=일 … 6=토), 없으면 매일."""
+    weekday = day.isoweekday() % 7
+    found = [m for m in config["messages"]
+             if (not m.get("last") or day.isoformat() <= m["last"]) and (not m.get("days") or weekday in m["days"])]
+    # 첫 줄로 "오늘 이미 보냄"을 판단하므로 같은 방에서 첫 줄이 겹치면 하나가 빠진다
+    seen = {}
+    for m in found:
+        line = first_line(m)
+        if not line.strip():
+            raise ValueError("문구의 첫 줄이 비어 있습니다.")
+        for room in m["rooms"]:
+            lines = seen.setdefault(str(room["id"]), [])
+            if any(o.startswith(line) or line.startswith(o) for o in lines):
+                raise ValueError(f"{room['name']}: 첫 줄이 겹치는 문구가 있습니다({line}).")
+            lines.append(line)
+    return found
+
+
+def queue(room, text, until, once_per_day=None):
+    args = [CLI, "schedule", "queue", "--chat-id", str(room["id"]), "--name", room["name"], "--until", until]
+    if once_per_day:
+        args += ["--once-per-day", once_per_day]
+    done = subprocess.run(args + ["--", text], capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f"{room['name']}: {done.stderr.strip()}")
+    print(f"{room['name']}: {done.stdout.strip()}")
+
+
+def self_chat():
+    done = subprocess.run([CLI, "chats", "--limit", "999999", "--json"], capture_output=True, text=True, check=True)
+    return next({"id": c["id"], "name": "나와의 채팅"} for c in json.loads(done.stdout) if c["type"] == "self")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--list", nargs="?", const="today", metavar="YYYY-MM-DD")
+    parser.add_argument("--test", action="store_true")
+    options = parser.parse_args()
+    if not os.path.exists(CONFIG):
+        return print(f"설정 없음: {CONFIG}")
+    with open(CONFIG, encoding="utf-8") as f:
+        config = json.load(f)
+    until = config.get("until", "00:30")  # 이 시각까지 못 보내면 그날은 보내지 않음
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", until):
+        raise ValueError("until은 00:30 같은 형식이어야 합니다.")
+
+    if options.list:
+        day = date.today() if options.list == "today" else date.fromisoformat(options.list)
+        for m in active(config, day):
+            print(f"{', '.join(r['name'] for r in m['rooms'])}: {first_line(m)}")
+        return
+    if options.test:
+        me = self_chat()
+        for m in active(config, date.today()):
+            queue(me, m["text"], "+5m")
+        return
+
+    # launchd가 0시보다 조금 일찍 깨우면 날짜가 바뀔 때까지 기다림
+    while datetime.now().strftime("%H:%M") == "23:59":
+        time.sleep(0.5)
+    now = datetime.now()
+    messages = active(config, now.date())
+    if messages and now.strftime("%H:%M") >= until:
+        return notify(f"보낼 시각({until})이 지났습니다.")
+    for m in messages:
+        for room in m["rooms"]:
+            queue(room, m["text"], until, first_line(m))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        notify(str(error) or type(error).__name__)
+        sys.exit(1)

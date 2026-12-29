@@ -1,0 +1,15 @@
+{
+  "until": "00:30",
+  "messages": [
+    {
+      "rooms": [{ "id": 100000000000001, "name": "스터디방" }],
+      "text": "오늘의 출석 체크\nhttps://example.com/check"
+    },
+    {
+      "rooms": [{ "id": 100000000000001, "name": "스터디방" }],
+      "days": [6, 0],
+      "last": "2027-01-31",
+      "text": "주말 모임 신청\nhttps://example.com/weekend"
+    }
+  ]
+}

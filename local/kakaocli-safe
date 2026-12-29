@@ -1,0 +1,22 @@
+#!/bin/zsh
+# 조회 명령과, 보내기 중 나와의 채팅(--me) 또는 미리보기(--dry-run)만 허용
+B="$HOME/.local/opt/kakaocli/bin/kakaocli"
+case "$1" in
+  status|auth|chats|messages|search|schema|query|--help|--version) exec "$B" "$@" ;;
+  send)
+    for a in "${@:2}"; do
+      [[ "$a" == "--" ]] && break
+      [[ "$a" == "--me" || "$a" == "--dry-run" || "$a" == "--help" ]] && exec "$B" "$@"
+    done
+    print -u2 "차단됨: 여기서는 --me, --dry-run만 허용. 다른 방은 방과 문구를 확인한 뒤 $B 로 직접 보내기"; exit 64 ;;
+  schedule)
+    [[ "$2" == "list" || "$2" == "cancel" || "$2" == "--help" ]] && exec "$B" "$@"
+    if [[ "$2" == "add" ]]; then
+      for a in "${@:3}"; do
+        [[ "$a" == "--" ]] && break
+        [[ "$a" == "--me" || "$a" == "--help" ]] && exec "$B" "$@"
+      done
+    fi
+    print -u2 "차단됨: 여기서는 --me 예약만 허용. 다른 방은 방과 문구를 확인한 뒤 $B 로 직접 예약"; exit 64 ;;
+  *) print -u2 "차단됨: 허용된 명령은 status auth chats messages search schema query send schedule"; exit 64 ;;
+esac
