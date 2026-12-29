@@ -83,104 +83,234 @@ public final class DatabaseReader: @unchecked Sendable {
 
     // MARK: - Queries
 
-    /// List all chat rooms.
-    public func chats(limit: Int = 50) throws -> [Chat] {
+    /// List chat rooms, most recently active first. A nil limit returns every room.
+    public func chats(limit: Int? = 50) throws -> [Chat] {
+        struct Raw {
+            let id: Int64, type: Chat.ChatType, name: String?, memberIds: [Int64]
+            let memberCount: Int, lastId: Int64?, lastAt: Date?, unread: Int
+        }
+        // chatName is the name I gave the room; NTChatMeta type 3 is the title shared by its members.
         let sql = """
-            SELECT r.chatId, r.type, r.chatName, r.activeMembersCount,
-                   r.lastLogId, r.lastUpdatedAt, r.countOfNewMessage,
-                   u.displayName, u.friendNickName, u.nickName
+            SELECT r.chatId, r.type,
+                   COALESCE(NULLIF(r.chatName, ''), NULLIF(t.content, ''), NULLIF(u.displayName, ''), NULLIF(u.friendNickName, ''),
+                            NULLIF(u.nickName, ''), NULLIF(o.linkName, '')),
+                   r.displayMemberIds, r.activeMembersCount, r.lastLogId, r.lastUpdatedAt, r.countOfNewMessage
             FROM NTChatRoom r
-            LEFT JOIN NTUser u ON r.directChatMemberUserId = u.userId AND u.linkId = 0
-            ORDER BY r.lastUpdatedAt DESC
+            LEFT JOIN NTUser u ON r.directChatMemberUserId = u.userId AND u.linkId = 0 AND u.userId != 0
+            LEFT JOIN NTOpenLink o ON r.linkId = o.linkId AND r.linkId != 0
+            LEFT JOIN NTChatMeta t ON t.chatId = r.chatId AND t.type = 3
+            ORDER BY r.lastUpdatedAt DESC, r.chatId
             LIMIT ?
             """
-        return try query(sql, bind: [.int(limit)]) { row in
-            // For direct chats, use the friend's name; for groups, use chatName
-            let chatName = row.string(2)
-            let displayName = row.string(7) ?? row.string(8) ?? row.string(9)
-            let name = chatName ?? displayName ?? "(unknown)"
+        let raws = try query(sql, bind: [.int64(Int64(limit ?? -1))]) { row in
+            Raw(id: row.int64(0), type: Chat.ChatType(code: row.int(1)), name: row.string(2),
+                memberIds: row.int64Array(3), memberCount: row.int(4), lastId: row.optionalInt64(5),
+                lastAt: row.optionalKakaoDate(6), unread: row.int(7))
+        }
 
-            return Chat(
-                id: row.int64(0),
-                type: Chat.ChatType.from(rawInt: row.int(1)),
-                displayName: name,
-                memberCount: row.int(3),
-                lastMessageId: row.optionalInt64(4),
-                lastMessageAt: row.optionalKakaoDate(5),
-                unreadCount: row.int(6)
-            )
+        var names: [Int64: String] = [:]
+        if raws.contains(where: { $0.name == nil && !$0.memberIds.isEmpty }) {
+            let users = try query("""
+                SELECT userId, COALESCE(NULLIF(displayName, ''), NULLIF(friendNickName, ''), NULLIF(nickName, ''))
+                FROM NTUser WHERE linkId = 0
+                """, bind: []) { (id: $0.int64(0), name: $0.string(1)) }
+            for user in users { names[user.id] = user.name }
+        }
+
+        return raws.map { raw in
+            let name: String
+            switch raw.type {
+            case .selfChat: name = raw.name ?? "나와의 채팅"
+            case .system: name = raw.name ?? "(system)"
+            default: name = raw.name ?? Self.memberLabel(raw.memberIds, names: names, memberCount: raw.memberCount)
+            }
+            return Chat(id: raw.id, type: raw.type, displayName: name, memberCount: raw.memberCount,
+                        lastMessageId: raw.lastId, lastMessageAt: raw.lastAt, unreadCount: raw.unread)
         }
     }
 
-    /// Get messages for a chat, optionally filtered by time.
-    public func messages(chatId: Int64? = nil, since: Date? = nil, limit: Int = 50) throws -> [Message] {
+    /// Label for a room without a stored name, e.g. "A, B 외 3명". The count excludes me.
+    static func memberLabel(_ ids: [Int64], names: [Int64: String], memberCount: Int) -> String {
+        let shown = ids.compactMap { names[$0] }.prefix(4)
+        guard !shown.isEmpty else { return "(unknown)" }
+        let rest = memberCount - 1 - shown.count
+        return shown.joined(separator: ", ") + (rest > 0 ? " 외 \(rest)명" : "")
+    }
+
+    /// Read messages matching the filter, newest first.
+    public func messages(_ filter: MessageFilter) throws -> [Message] {
+        let deletedFlag = Message.MessageType.deletedFlag
         var conditions: [String] = []
         var bindings: [SQLValue] = []
 
-        if let chatId {
+        if let chatId = filter.chatId {
             conditions.append("m.chatId = ?")
             bindings.append(.int64(chatId))
         }
-        if let since {
-            // KakaoTalk stores timestamps as seconds since epoch
+        // KakaoTalk stores timestamps as seconds since epoch
+        if let since = filter.since {
             conditions.append("m.sentAt >= ?")
             bindings.append(.int64(Int64(since.timeIntervalSince1970)))
         }
+        if let until = filter.until {
+            conditions.append("m.sentAt < ?")
+            bindings.append(.int64(Int64(until.timeIntervalSince1970)))
+        }
+        if let before = filter.beforeMessageId {
+            let found = try query("SELECT sentAt FROM NTChatMessage WHERE logId = ? LIMIT 1",
+                                  bind: [.int64(before)]) { $0.int64(0) }
+            guard let sentAt = found.first else { throw KakaoError.sqlError("message \(before) not found") }
+            conditions.append("(m.sentAt, m.logId) < (?, ?)")
+            bindings += [.int64(sentAt), .int64(before)]
+        }
+        if !filter.keywords.isEmpty {
+            let likes = filter.keywords.map { _ in "m.message LIKE ? ESCAPE '\\'" }
+            conditions.append("(" + likes.joined(separator: " OR ") + ")")
+            bindings += filter.keywords.map { .string("%\(Self.escapeLike($0))%") }
+            // A hit would reveal what a deleted message said, so skip them here.
+            if !filter.includeDeleted { conditions.append("(m.type & \(deletedFlag)) = 0") }
+        }
+        if filter.excludeChannels {
+            conditions.append("m.chatId NOT IN (SELECT chatId FROM NTChatRoom WHERE type = 2)")
+        }
 
-        let where_ = conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
-
+        // Page first, then look up names, so the lookups only run for returned rows.
+        // Open chat users are stored under the room's linkId, everyone else under 0.
         let sql = """
-            SELECT m.logId, m.chatId, m.authorId,
-                   COALESCE(u.displayName, u.friendNickName, u.nickName) as senderName,
-                   m.message, m.type, m.sentAt
-            FROM NTChatMessage m
-            LEFT JOIN NTUser u ON m.authorId = u.userId AND u.linkId = 0
-            \(where_)
-            ORDER BY m.sentAt DESC
-            LIMIT ?
+            WITH page AS (
+                SELECT m.logId, m.chatId, m.authorId, m.message, m.type, m.sentAt, m.attachment
+                FROM NTChatMessage m
+                \(conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND "))
+                ORDER BY m.sentAt DESC, m.logId DESC
+                LIMIT ?
+            )
+            SELECT p.logId, p.chatId, p.authorId,
+                   (SELECT COALESCE(NULLIF(u.displayName, ''), NULLIF(u.friendNickName, ''), NULLIF(u.nickName, ''))
+                    FROM NTUser u WHERE u.userId = p.authorId
+                    ORDER BY u.linkId IN (SELECT r.linkId FROM NTChatRoom r WHERE r.chatId = p.chatId) DESC, u.linkId
+                    LIMIT 1),
+                   p.message, p.type, p.sentAt, p.attachment
+            FROM page p
+            ORDER BY p.sentAt DESC, p.logId DESC
             """
-        bindings.append(.int(limit))
+        bindings.append(.int64(Int64(filter.limit)))
 
         let myUserId = try self.myUserId()
         return try query(sql, bind: bindings) { row in
-            Message(
+            let code = row.int(5)
+            let deleted = code & deletedFlag != 0
+            let type = Message.MessageType(code: code)
+            let visible = !deleted || filter.includeDeleted
+            var extra: [String: Any] = [:]
+            if visible, type == .reply || type == .file, let json = row.string(7) {
+                extra = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+            }
+            return Message(
                 id: row.int64(0),
                 chatId: row.int64(1),
                 senderId: row.int64(2),
                 senderName: row.string(3),
-                text: row.string(4),
-                type: Message.MessageType(rawValue: row.int(5)),
+                text: visible ? row.string(4) : nil,
+                type: type,
+                typeCode: code,
+                isDeleted: deleted,
                 createdAt: row.kakaoDate(6),
-                isFromMe: row.int64(2) == myUserId
+                isFromMe: row.int64(2) == myUserId,
+                replyTo: type == .reply ? extra["src_message"] as? String : nil,
+                fileName: type == .file ? extra["name"] as? String : nil
             )
         }
     }
 
-    /// Full-text search across messages.
-    public func search(query: String, limit: Int = 20) throws -> [Message] {
-        let sql = """
-            SELECT m.logId, m.chatId, m.authorId,
-                   COALESCE(u.displayName, u.friendNickName, u.nickName) as senderName,
-                   m.message, m.type, m.sentAt
-            FROM NTChatMessage m
-            LEFT JOIN NTUser u ON m.authorId = u.userId AND u.linkId = 0
-            WHERE m.message LIKE ?
-            ORDER BY m.sentAt DESC
-            LIMIT ?
-            """
-        let myUserId = try self.myUserId()
-        return try self.query(sql, bind: [.string("%\(query)%"), .int(limit)]) { row in
-            Message(
-                id: row.int64(0),
-                chatId: row.int64(1),
-                senderId: row.int64(2),
-                senderName: row.string(3),
-                text: row.string(4),
-                type: Message.MessageType(rawValue: row.int(5)),
-                createdAt: row.kakaoDate(6),
-                isFromMe: row.int64(2) == myUserId
-            )
+    /// Make a keyword literal inside LIKE ... ESCAPE '\\'. Stored Korean text is precomposed (NFC).
+    static func escapeLike(_ keyword: String) -> String {
+        var out = keyword.precomposedStringWithCanonicalMapping
+        for special in ["\\", "%", "_"] { out = out.replacingOccurrences(of: special, with: "\\" + special) }
+        return out
+    }
+
+    // MARK: - Sending support
+
+    /// Every room with what KakaoTalk uses for its title, most recently active first.
+    public func chatLabels() throws -> [ChatLabel] {
+        let users = try query("""
+            SELECT userId, COALESCE(NULLIF(displayName, ''), NULLIF(friendNickName, ''), NULLIF(nickName, ''))
+            FROM NTUser WHERE linkId = 0
+            """, bind: []) { (id: $0.int64(0), name: $0.string(1)) }
+        var names: [Int64: String] = [:]
+        for user in users { names[user.id] = user.name }
+        return try query("""
+            SELECT r.chatId, r.type,
+                   COALESCE(NULLIF(r.chatName, ''), NULLIF(t.content, ''), NULLIF(u.displayName, ''), NULLIF(u.friendNickName, ''),
+                            NULLIF(u.nickName, ''), NULLIF(o.linkName, '')),
+                   r.displayMemberIds
+            FROM NTChatRoom r
+            LEFT JOIN NTUser u ON r.directChatMemberUserId = u.userId AND u.linkId = 0 AND u.userId != 0
+            LEFT JOIN NTOpenLink o ON r.linkId = o.linkId AND r.linkId != 0
+            LEFT JOIN NTChatMeta t ON t.chatId = r.chatId AND t.type = 3
+            ORDER BY r.lastUpdatedAt DESC, r.chatId
+            """, bind: []) { row in
+            let ids = row.int64Array(3)
+            let members = ids.compactMap { names[$0] }
+            // An unknown member makes the title unknowable, so leave the names out.
+            return ChatLabel(chatId: row.int64(0), type: Chat.ChatType(code: row.int(1)), name: row.string(2),
+                             memberNames: members.count == ids.count ? members : [])
         }
+    }
+
+    /// The newest plain text messages of a chat, newest first.
+    public func recentTexts(chatId: Int64, limit: Int) throws -> [String] {
+        try query("""
+            SELECT message FROM NTChatMessage
+            WHERE chatId = ? AND type = 1 AND message != ''
+            ORDER BY sentAt DESC, logId DESC LIMIT ?
+            """, bind: [.int64(chatId), .int64(Int64(limit))]) { $0.string(0) ?? "" }
+    }
+
+    /// The newest message of a chat if it is plain text, otherwise nil.
+    public func newestText(chatId: Int64) throws -> String? {
+        try query("""
+            SELECT CASE WHEN type = 1 THEN message END FROM NTChatMessage
+            WHERE chatId = ? ORDER BY sentAt DESC, logId DESC LIMIT 1
+            """, bind: [.int64(chatId)]) { $0.string(0) }.first ?? nil
+    }
+
+    /// ID of the newest message the server has acknowledged in a chat.
+    public func lastMessageId(chatId: Int64) throws -> Int64 {
+        try query("SELECT COALESCE(MAX(logId), 0) FROM NTChatMessage WHERE chatId = ? AND logId < ?",
+                  bind: [.int64(chatId), .int64(.max)]) { $0.int64(0) }.first ?? 0
+    }
+
+    /// ID of my message with exactly this text, newer than the given one. Messages still
+    /// on their way carry a placeholder ID (Int64.max) and do not count.
+    public func sentMessageId(_ text: String, chatId: Int64, after baseline: Int64) throws -> Int64? {
+        try query("""
+            SELECT logId FROM NTChatMessage
+            WHERE chatId = ? AND logId > ? AND logId < ? AND authorId = ? AND message = ?
+            ORDER BY logId LIMIT 1
+            """, bind: [.int64(chatId), .int64(baseline), .int64(.max), .int64(try myUserId()), .string(text)]) {
+            $0.int64(0)
+        }.first
+    }
+
+    /// One person's text messages in a chat since a moment, oldest first, without deleted ones.
+    public func texts(from sender: Int64, chatId: Int64, since: Date) throws -> [String] {
+        try query("""
+            SELECT message FROM NTChatMessage
+            WHERE chatId = ? AND authorId = ? AND sentAt >= ? AND type = 1 AND message != ''
+            ORDER BY sentAt, logId
+            """, bind: [.int64(chatId), .int64(sender), .int64(Int64(since.timeIntervalSince1970))]) { $0.string(0) ?? "" }
+    }
+
+    /// Whether I sent the chat a message starting with the given text since a moment.
+    public func didSend(prefix: String, chatId: Int64, since: Date) throws -> Bool {
+        try !query("""
+            SELECT 1 FROM NTChatMessage
+            WHERE chatId = ? AND authorId = ? AND sentAt >= ? AND (type & 16384) = 0
+              AND message LIKE ? ESCAPE '\\'
+            LIMIT 1
+            """, bind: [.int64(chatId), .int64(try myUserId()), .int64(Int64(since.timeIntervalSince1970)),
+                        .string(Self.escapeLike(prefix) + "%")]) { _ in true }.isEmpty
     }
 
     /// Get the logged-in user's ID from NTChatContext.
@@ -244,7 +374,9 @@ public final class DatabaseReader: @unchecked Sendable {
 
         let colCount = sqlite3_column_count(stmt)
         var results: [[Any]] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var status = sqlite3_step(stmt)
+        while status == SQLITE_ROW {
+            defer { status = sqlite3_step(stmt) }
             var row: [Any] = []
             for i in 0..<colCount {
                 switch sqlite3_column_type(stmt, i) {
@@ -262,6 +394,7 @@ public final class DatabaseReader: @unchecked Sendable {
             }
             results.append(row)
         }
+        try checkDone(status)
         return results
     }
 
@@ -315,10 +448,20 @@ public final class DatabaseReader: @unchecked Sendable {
         }
 
         var results: [T] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var status = sqlite3_step(stmt)
+        while status == SQLITE_ROW {
             results.append(transform(Row(stmt: stmt!)))
+            status = sqlite3_step(stmt)
         }
+        try checkDone(status)
         return results
+    }
+
+    /// Fail when a read stopped early, so a partial result never looks complete.
+    private func checkDone(_ status: Int32) throws {
+        guard status == SQLITE_DONE else {
+            throw KakaoError.sqlError("step: " + (db.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"))
+        }
     }
 
     struct Row {
@@ -341,6 +484,14 @@ public final class DatabaseReader: @unchecked Sendable {
             return String(cString: ptr)
         }
 
+        /// Decode a binary plist holding an array of integers (e.g. displayMemberIds).
+        func int64Array(_ col: Int32) -> [Int64] {
+            guard let ptr = sqlite3_column_blob(stmt, col) else { return [] }
+            let data = Data(bytes: ptr, count: Int(sqlite3_column_bytes(stmt, col)))
+            let list = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [NSNumber]
+            return (list ?? []).map(\.int64Value)
+        }
+
         func bool(_ col: Int32) -> Bool {
             sqlite3_column_int(stmt, col) != 0
         }
@@ -354,18 +505,6 @@ public final class DatabaseReader: @unchecked Sendable {
         func optionalKakaoDate(_ col: Int32) -> Date? {
             let val = sqlite3_column_int64(stmt, col)
             return val == 0 ? nil : Date(timeIntervalSince1970: Double(val))
-        }
-    }
-}
-
-extension Chat.ChatType {
-    /// Map KakaoTalk's integer chat type to our enum.
-    static func from(rawInt: Int) -> Self {
-        // KakaoTalk uses integer types; exact mapping TBD via testing
-        switch rawInt {
-        case 0: return .direct
-        case 1: return .group
-        default: return .unknown
         }
     }
 }

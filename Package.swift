@@ -31,7 +31,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KakaoCoreTests",
-            dependencies: ["KakaoCore"]
+            dependencies: ["KakaoCore", "CSQLCipher"]
         ),
     ]
 )

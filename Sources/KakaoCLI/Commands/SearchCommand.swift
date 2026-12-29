@@ -8,8 +8,16 @@ struct SearchCommand: ParsableCommand {
         abstract: "Search messages"
     )
 
-    @Argument(help: "Search query")
-    var query: String
+    @Argument(help: "Keywords; a message matching any of them is returned")
+    var keywords: [String]
+
+    @Option(name: .long, help: "Only this chat (name)")
+    var chat: String?
+
+    @Option(name: .long, help: "Only this chat (ID)")
+    var chatId: Int64?
+
+    @OptionGroup var range: RangeOptions
 
     @Option(name: .long, help: "Maximum results")
     var limit: Int = 20
@@ -27,36 +35,19 @@ struct SearchCommand: ParsableCommand {
         let reader = try openDatabase(dbPath: db, key: key)
         defer { reader.close() }
 
-        let results = try reader.search(query: query, limit: limit)
+        var filter = MessageFilter()
+        filter.keywords = keywords
+        filter.chatId = try resolveChatId(reader, name: chat, id: chatId)
+        filter.limit = limit
+        try range.apply(to: &filter)
 
-        if json {
-            let items = results.map { msg -> [String: Any] in
-                var dict: [String: Any] = [
-                    "id": msg.id,
-                    "chat_id": msg.chatId,
-                    "sender_id": msg.senderId,
-                    "type": String(describing: msg.type),
-                    "timestamp": ISO8601DateFormatter().string(from: msg.createdAt),
-                    "is_from_me": msg.isFromMe,
-                ]
-                if let name = msg.senderName { dict["sender"] = name }
-                if let text = msg.text { dict["text"] = text }
-                return dict
-            }
-            JSONOutput.printArray(items)
-        } else {
-            if results.isEmpty {
-                print("No messages matching '\(query)'.")
-                return
-            }
-            print("Found \(results.count) message(s):")
-            print()
-            for msg in results {
-                let sender = msg.isFromMe ? "Me" : (msg.senderName ?? "Unknown")
-                let time = formatDate(msg.createdAt)
-                let text = msg.text ?? ""
-                print("\(time) \(sender): \(text)")
-            }
+        let results = try reader.messages(filter)
+        try printMessages(results, reader: reader, json: json, limit: limit)
+    }
+
+    func validate() throws {
+        guard !keywords.isEmpty, keywords.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+            throw ValidationError("Keywords must not be empty.")
         }
     }
 }

@@ -79,7 +79,7 @@ public enum ChatHarvester {
         var windows = AXHelpers.windows(app)
 
         guard let mainWindow = windows.first(where: { AXHelpers.identifier($0) == "Main Window" }) else {
-            throw AutomationError.noWindows
+            throw AutomationError.notReady("KakaoTalk has no open windows")
         }
 
         // 4. Close any open chat windows

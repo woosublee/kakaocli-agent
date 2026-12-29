@@ -6,3 +6,7 @@ DerivedData/
 .swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
 .netrc
 *.xcodeproj
+
+# iCloud 중복 사본
+* 2
+* 2.*

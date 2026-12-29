@@ -5,7 +5,7 @@ struct KakaoCLI: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "kakaocli",
         abstract: "KakaoTalk CLI for AI agents",
-        version: "0.4.1",
+        version: "0.7.0",
         subcommands: [
             AuthCommand.self,
             ChatsCommand.self,
@@ -14,6 +14,7 @@ struct KakaoCLI: ParsableCommand {
             LoginCommand.self,
             MessagesCommand.self,
             QueryCommand.self,
+            ScheduleCommand.self,
             SchemaCommand.self,
             SearchCommand.self,
             SendCommand.self,
