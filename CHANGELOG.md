@@ -5,6 +5,7 @@
 - 보내기: 방을 확인한 뒤 백그라운드로 보내고 DB로 확인. 받는 방은 `--chat-id`, `--chat`, `--me`로 지정(원본의 `send "이름" "문구"` 형식은 바뀜)
 - 예약: `schedule` 명령과 launchd 작업, 매일 고정 문구(`kakao-daily`), 링크 목록 옮기기
 - 설치, 제거 스크립트(`local/`), 새로 쓴 Claude Code 스킬
+- 받은 파일(`kakao_getfile.py`)과 사진(`kakao_getimage.py`) 저장
 
 ### v0.5.0 - Chat Harvest (Phase 4)
 - `harvest` command: bulk-capture chat display names and load message history

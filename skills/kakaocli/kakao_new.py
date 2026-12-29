@@ -61,6 +61,7 @@ def new(since):
         for at, m in rows:
             if at.date() != day: day = at.date(); print(f"### {day} ({'월화수목금토일'[at.weekday()]})")
             body = "(삭제된 메시지)" if m.get("deleted") else m.get("file_name") and f"[파일] {m['file_name']}" or m.get("text") or f"[{m['type']}]"
+            if m["type"] in ("photo", "photos") and not m.get("deleted"): body = f"[사진 #{m['id']}]"  # 번호는 kakao_getimage.py --id
             reply = f"  ↩ {m['reply_to'][:60]!r}" if m.get("reply_to") else ""
             print(f"{at:%H:%M} {'나' if m['is_from_me'] else m.get('sender', '?')}: {body}{reply}")
         total += len(rows)
